@@ -7,7 +7,7 @@ from comfy.automate import job
 #            Does not reload.
 # Platform:  Cisco IOS, and IOS-XE in bundle mode (.bin)
 # Scope:     Devices that accept several "boot system" lines. Switches that keep a single
-#            "boot system" line are not supported: the check in part 5 below fails and the
+#            "boot system" line are not supported: the check in part 4 below fails and the
 #            old boot statements are restored.
 # Variables: file_tag - tag of the uploaded .bin image
 # Rollback:  Put back the old boot statements printed in the log, then "write memory".
@@ -40,28 +40,40 @@ def images(lines):
 def cisco_ios_step3_activate(device, file_tag: str):
     image = device.file(file_tag)
     path = f"{FLASH}{image.filename}"
+    version = device.cli("show version")
+    problems = []
 
-    # 1. Install mode devices need the cisco_xe jobs
-    if "packages.conf" in device.cli("show version"):
-        raise RuntimeError("Device boots in install mode (packages.conf). Use the cisco_xe jobs. Nothing changed.")
-
-    # 2. The image must be on flash and intact
+    # 1. Step 1 and step 2 conditions, checked again in case a step was skipped
+    if "packages.conf" in version:
+        problems.append("Step 1: device boots in install mode (packages.conf). Use the cisco_xe jobs.")
+    register = re.search(r"Configuration register is .*", version)
+    if register and any(r.lower() not in ("0x2102", "0x102") for r in re.findall(r"0x\w+", register.group(0))):
+        problems.append(f"Step 1: expected config-register 0x2102. Found: {register.group(0)}")
+    if "no reload is scheduled" not in device.cli("show reload").lower():
+        problems.append("Step 1: a reload is already scheduled.")
+    if len(re.findall(r"^\s*\*?\s*\d+\s+(Active|Master|Member|Standby)\s", device.cli("show switch"), flags=re.MULTILINE)) > 1:
+        problems.append("Step 1: device is a switch stack. Stacks are not supported.")
     if calculated_md5(device, path) != image.md5.lower():
-        raise RuntimeError(f"{path} is missing or its MD5 is wrong. Run cisco_ios_step2_stage_image first.")
+        problems.append(f"Step 2: {path} is missing or its MD5 is wrong. Run cisco_ios_step2_stage_image.")
 
-    # 3. Log the current boot statements
+    if problems:
+        for problem in problems:
+            print(f"[FAILED] {problem}")
+        raise RuntimeError("Checks failed. Nothing changed.")
+
+    # 2. Log the current boot statements
     old_boot = boot_lines(device, SHOW_RUNNING)
     print("Current boot statements:")
     for line in old_boot or ["(none)"]:
         print(f"  {line}")
 
-    # 4. New image first, keep the old images as fallback
+    # 3. New image first, keep the old images as fallback
     new_boot = [f"boot system {path}"] + [line for line in old_boot if not line.endswith(image.filename)]
     if len(new_boot) == 1:
         print("[WARNING] No fallback boot image: if the new image fails, the device has nothing else to boot.")
     device.cli.send_config_set(["no boot system"] + new_boot)
 
-    # 5. Check the running config, save, then check the saved config
+    # 4. Check the running config, save, then check the saved config
     saved = False
     if images(boot_lines(device, SHOW_RUNNING)) == images(new_boot):
         device.cli("write memory")
@@ -73,7 +85,7 @@ def cisco_ios_step3_activate(device, file_tag: str):
             print(f"[SUCCESS] {path} is the first boot image. Next: cisco_ios_step4_reload.")
             return
 
-    # 6. Something did not apply: put the old boot statements back and check that too
+    # 5. Something did not apply: put the old boot statements back and check that too
     print("[FAILED] The new boot statements were not applied as expected. Restoring the old ones.")
     device.cli.send_config_set(["no boot system"] + old_boot)
     if saved:

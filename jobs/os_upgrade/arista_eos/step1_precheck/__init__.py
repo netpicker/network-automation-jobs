@@ -9,9 +9,10 @@ from comfy.automate import job
 #            MLAG: upgrade ONE peer at a time; the order is up to the operator.
 # Variables: file_tag - tag of the uploaded .swi image, e.g. EOS-4.31.2F.swi
 # Manual:    Check before you continue:
-#            - free flash space is larger than the image size shown in the Netpicker file uploader
 #            - release notes for the new version
 #            - MLAG peer is healthy and is not being upgraded at the same time
+#            - Netpicker versions without the image size: free flash space is larger than
+#              the image size shown in the Netpicker file uploader
 # Next:      arista_eos_step2_stage_image
 
 FLASH = "flash:"
@@ -51,11 +52,21 @@ def arista_eos_step1_precheck(device, file_tag: str):
     if re.search(r"^\s*state\s*:\s*Active", mlag, flags=re.MULTILINE):
         manual.append("MLAG is active: upgrade only one peer at a time, and only when the other peer is healthy.")
 
-    # 5. Free flash space (Netpicker does not give the image size to jobs)
+    # 5. Free flash space. Older Netpicker versions do not give the image size to jobs:
+    #    then compare it by hand with the size in the Netpicker file uploader
     flash = device.cli(f"dir {FLASH}")
     free = re.search(r"\((\d+) bytes free\)", flash)
-    print(f"Free space on {FLASH} {free.group(1) if free else 'unknown'} bytes")
-    manual.append("Compare the free space above with the image size in the Netpicker file uploader.")
+    size = getattr(image, "size", None)
+    on_flash = image.filename in [line.split()[-1] for line in flash.splitlines() if line.split()]
+    print(f"Image size: {size or 'unknown'} bytes, free on {FLASH} {free.group(1) if free else 'unknown'} bytes")
+
+    if on_flash:
+        print(f"{image.filename} is already on {FLASH}")
+    elif size and free:
+        if size > int(free.group(1)):
+            problems.append("Not enough free flash space for the image.")
+    else:
+        manual.append("Compare the free space with the image size in the Netpicker file uploader.")
 
     # Result
     if problems:

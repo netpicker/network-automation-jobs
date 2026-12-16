@@ -50,13 +50,15 @@ def cisco_xe_step5_postcheck(device, file_tag: str, commit: bool = False):
     print(f"Target version:  {target}")
     print(f"Running version: {running.group(1) if running else 'unknown'}")
     if not running or version_of(running.group(1)) != target:
-        raise RuntimeError(f"Not running {target}. Not committing. {rollback_note}")
+        raise RuntimeError(f"Step 3: not running {target}. Complete cisco_xe_step3_activate and the reload. "
+                           f"Not committing. {rollback_note}")
     if not re.search(r'System image file is "[^"]*packages\.conf"', version):
-        raise RuntimeError("Device is not in install mode (system image is not packages.conf). Not committing.")
+        raise RuntimeError("Step 1: device is not in install mode (system image is not packages.conf). Not committing.")
 
     state = install_state(summary, target)
     if state not in ("U", "C"):
-        raise RuntimeError(f"{target} is running but its install state is {state}, not activated. Not committing.")
+        raise RuntimeError(f"Step 3: {target} is running but its install state is {state}, not activated. "
+                           f"Check 'show install summary'. Not committing.")
 
     # 3. Stack health: every member Ready (also checked when already committed)
     members = re.findall(r"^\s*\*?\s*(\d+)\s+(?:Active|Standby|Member)\s+\S+\s+\d+\s+\S+\s+(\S+)",

@@ -25,10 +25,30 @@ def cisco_ios_step2_stage_image(device, file_tag: str):
     image = device.file(file_tag)
     path = f"{FLASH}{image.filename}"
     expected = image.md5.lower()
+    version = device.cli("show version")
+    flash = device.cli(f"dir {FLASH}")
+    files = [line.split()[-1] for line in flash.splitlines() if line.split()]
+    problems = []
 
-    # 1. Is the image already on flash? (exact filename match)
-    files = [line.split()[-1] for line in device.cli(f"dir {FLASH}").splitlines() if line.split()]
+    # 1. Step 1 conditions, checked again in case step 1 was skipped
+    if "packages.conf" in version:
+        problems.append("Step 1: device boots in install mode (packages.conf). Use the cisco_xe jobs.")
+    if "no reload is scheduled" not in device.cli("show reload").lower():
+        problems.append("Step 1: a reload is already scheduled.")
+    if len(re.findall(r"^\s*\*?\s*\d+\s+(Active|Master|Member|Standby)\s", device.cli("show switch"), flags=re.MULTILINE)) > 1:
+        problems.append("Step 1: device is a switch stack. Stacks are not supported.")
 
+    free = re.search(r"\((\d+) bytes free\)", flash)
+    size = getattr(image, "size", None)  # only in newer Netpicker versions
+    if image.filename not in files and size and free and size > int(free.group(1)):
+        problems.append("Step 1: not enough free flash space for the image.")
+
+    if problems:
+        for problem in problems:
+            print(f"[FAILED] {problem}")
+        raise RuntimeError("Checks failed. Fix them, or run cisco_ios_step1_precheck. Nothing changed.")
+
+    # 2. Is the image already on flash? (exact filename match)
     if image.filename in files:
         actual = calculated_md5(device, path)
         if actual == expected:
@@ -39,12 +59,12 @@ def cisco_ios_step2_stage_image(device, file_tag: str):
         print(f"         On flash: {actual or 'could not be calculated'}")
         raise RuntimeError(f"Not overwriting {path}. Delete it by hand ('delete /force {path}') and run this job again.")
 
-    # 2. Not on flash yet: copy it (write_file runs the checksum check set up in Netpicker)
+    # 3. Not on flash yet: copy it (write_file runs the checksum check set up in Netpicker)
     print(f"{path} is not on flash. Copying...")
     if not device.write_file(file_tag, image.filename, timeout=TRANSFER_TIMEOUT):
         raise RuntimeError("File transfer failed.")
 
-    # 3. Check the MD5 calculated by the device itself.
+    # 4. Check the MD5 calculated by the device itself.
     #    You can remove this step if your Netpicker setup always verifies the checksum in write_file.
     actual = calculated_md5(device, path)
     if actual != expected:

@@ -43,8 +43,10 @@ def arista_eos_step5_postcheck(device, file_tag: str):
 
     # 5. Exact checks
     if not running or running.group(1) != target:
-        raise RuntimeError(f"{device.name} is not running {target}.")
+        raise RuntimeError(f"Step 4: {device.name} is not running {target}. "
+                           f"Complete arista_eos_step4_reload and the reload.")
     if boot != path:
-        raise RuntimeError(f"Boot image is {boot}, not {path}. The next reload would boot another image.")
+        raise RuntimeError(f"Step 3: boot image is {boot}, not {path}. The next reload would boot another image. "
+                           f"Run arista_eos_step3_activate.")
 
     print(f"[SUCCESS] {device.name} is running {target} and boots {path}.")

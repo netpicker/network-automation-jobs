@@ -33,20 +33,39 @@ def cisco_xe_step3_activate(device, file_tag: str, auto_abort_minutes: int = 120
     if not (minutes.isdigit() and 30 <= int(minutes) <= 1200):
         raise ValueError(f"auto_abort_minutes must be a whole number from 30 to 1200, not '{minutes}'.")
 
-    # 2. Must be in install mode: the device booted packages.conf
-    if not re.search(r'System image file is "[^"]*packages\.conf"', device.cli("show version")):
-        raise RuntimeError("Device is not in install mode (system image is not packages.conf). Nothing changed.")
+    # 2. Already running the target: nothing to activate, the device must not reload
+    version = device.cli("show version")
+    running = re.search(r"Cisco IOS XE Software, Version (\S+)", version)
+    if running and version_of(running.group(1)) == target:
+        print(f"[SKIP] Already running {target}. Not activating. Next: cisco_xe_step5_postcheck.")
+        return
 
-    # 3. The target must be the only added (Inactive) package, and nothing may be uncommitted
+    # 3. Step 1 and step 2 conditions, checked again right before the activation and reload
     entries = re.findall(r"^\s*IMG\s+([IUCD])\s+(\S+)", device.cli("show install summary"), flags=re.MULTILINE)
     uncommitted = [v for state, v in entries if state in ("U", "D")]
     inactive = [v for state, v in entries if state == "I"]
+    members = re.findall(r"^\s*\*?\s*(\d+)\s+(?:Active|Standby|Member)\s+\S+\s+\d+\s+\S+\s+(\S+)",
+                         device.cli("show switch"), flags=re.MULTILINE)
+    problems = []
+
+    if not re.search(r'System image file is "[^"]*packages\.conf"', version):
+        problems.append("Step 1: device is not in install mode (system image is not packages.conf).")
     if uncommitted:
-        raise RuntimeError(f"An install is not committed ({uncommitted}). Commit or abort it first. Nothing changed.")
+        problems.append(f"Step 1: an install is not committed ({uncommitted}). Commit or abort it first.")
+    if "no reload is scheduled" not in device.cli("show reload").lower():
+        problems.append("Step 1: a reload is already scheduled.")
+    for number, state in members:
+        if state != "Ready":
+            problems.append(f"Step 1: stack member {number} is {state}, not Ready.")
     if not any(version_of(v) == target for v in inactive):
-        raise RuntimeError(f"{target} is not added. Run cisco_xe_step2_stage_image first. Nothing changed.")
-    if len(inactive) > 1:
-        raise RuntimeError(f"Other packages are added too ({inactive}). Run 'install remove inactive' by hand first.")
+        problems.append(f"Step 2: {target} is not added. Run cisco_xe_step2_stage_image.")
+    elif len(inactive) > 1:
+        problems.append(f"Step 1: other packages are added too ({inactive}). Run 'install remove inactive' by hand.")
+
+    if problems:
+        for problem in problems:
+            print(f"[FAILED] {problem}")
+        raise RuntimeError("Checks failed. Nothing changed, no reload.")
 
     # 4. Activate and answer the confirmation prompt(s) with "y"
     print(f"Activating {target} with a {minutes} minute auto-abort timer. {device.name} will reload.")

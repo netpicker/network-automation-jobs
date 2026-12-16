@@ -29,18 +29,29 @@ def juniper_junos_step3_activate(device, file_tag: str):
     image = device.file(file_tag)
     path = f"{IMAGE_DIR}/{image.filename}"
 
-    # 1. The package must be on the device and intact
-    if calculated_md5(device, path) != image.md5.lower():
-        raise RuntimeError(f"{path} is missing or its MD5 is wrong. Run juniper_junos_step2_stage_image first.")
+    # 1. Already running the target version: nothing to install
+    target = re.search(r"\d+\.\d[A-Z]\d+(-[SD]\d+)?(\.\d+)?", image.filename)
+    running = re.search(r"Junos:\s*(\S+)", device.cli("show version"))
+    if target and running and running.group(1) == target.group(0):
+        print(f"[SKIP] Already running {target.group(0)}. Nothing to install. Next: juniper_junos_step5_postcheck.")
+        return
 
-    # 2. Recheck the essentials: standalone, one Routing Engine, no reboot scheduled
+    # 2. Step 1 and step 2 conditions, checked again in case a step was skipped
+    problems = []
     if len(re.findall(r"^\s*\d+\s+\(FPC\s+\d+\)", device.cli("show virtual-chassis"), flags=re.MULTILINE)) > 1:
-        raise RuntimeError("Virtual Chassis is not supported. Nothing installed.")
+        problems.append("Step 1: Virtual Chassis is not supported.")
     re_output = device.cli("show chassis routing-engine")
     if len(re.findall(r"Slot \d+:", re_output)) > 1 or "Routing Engine status" not in re_output:
-        raise RuntimeError("Could not confirm a single Routing Engine. Nothing installed.")
+        problems.append("Step 1: could not confirm a single Routing Engine.")
     if "no shutdown/reboot scheduled" not in device.cli("show system reboot").lower():
-        raise RuntimeError("A reboot is already scheduled. Cancel it first. Nothing installed.")
+        problems.append("Step 1: a reboot is already scheduled. Cancel it first.")
+    if calculated_md5(device, path) != image.md5.lower():
+        problems.append(f"Step 2: {path} is missing or its MD5 is wrong. Run juniper_junos_step2_stage_image.")
+
+    if problems:
+        for problem in problems:
+            print(f"[FAILED] {problem}")
+        raise RuntimeError("Checks failed. Nothing installed.")
 
     # 3. Install (takes 10-30 minutes, nothing reboots)
     output = device.cli.send_command(f"request system software add {path} no-copy", read_timeout=INSTALL_TIMEOUT)

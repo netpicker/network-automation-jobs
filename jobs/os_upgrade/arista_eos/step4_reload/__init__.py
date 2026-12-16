@@ -30,14 +30,21 @@ def arista_eos_step4_reload(device, file_tag: str):
     image = device.file(file_tag)
     path = f"{FLASH}{image.filename}"
 
-    # 1. The boot image must be the new image, and it must be intact
+    # 1. Already running the new version: no reload needed
+    target = re.search(r"\d+\.\d+\.\d+[A-Z]+", image.filename)
+    running = re.search(r"Software image version:\s*(\S+)", device.cli("show version"))
+    if target and running and running.group(1) == target.group(0):
+        print(f"[SKIP] Already running {target.group(0)}. Not reloading. Next: arista_eos_step5_postcheck.")
+        return
+
+    # 2. The boot image must be the new image (step 3), and it must be intact (step 2)
     boot = re.search(r"Software image:\s*(\S+:\S+)", device.cli("show boot-config"))
     if not boot or boot.group(1).replace(":/", ":") != path:
-        raise RuntimeError(f"Boot image is not {path}. Run arista_eos_step3_activate first.")
+        raise RuntimeError(f"Step 3: boot image is not {path}. Run arista_eos_step3_activate. Not reloading.")
     if not md5_ok(device, path, image.md5):
-        raise RuntimeError(f"{path} is missing or its MD5 is wrong. Not reloading.")
+        raise RuntimeError(f"Step 2: {path} is missing or its MD5 is wrong. Run arista_eos_step2_stage_image. Not reloading.")
 
-    # 2. MLAG: show the status, and stop if MLAG is active but the peer is not healthy
+    # 3. MLAG: show the status, and stop if MLAG is active but the peer is not healthy
     mlag = device.cli("show mlag")
     for line in mlag.splitlines():
         if re.match(r"\s*(state|negotiation status|peer-link status)\s*:", line):
@@ -47,7 +54,7 @@ def arista_eos_step4_reload(device, file_tag: str):
         if not re.search(r"negotiation status\s*:\s*Connected", mlag) or not re.search(r"peer-link status\s*:\s*Up", mlag):
             raise RuntimeError("MLAG peer is not Connected or the peer-link is not Up. Not reloading.")
 
-    # 3. Reload and answer only the prompts we expect
+    # 4. Reload and answer only the prompts we expect
     print(f"Reloading {device.name} into {image.filename}.")
     confirmed = False
     stop = None

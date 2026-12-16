@@ -10,8 +10,8 @@ from comfy.automate import job
 # Scope:     Not supported: bundle mode (use the cisco_ios jobs), ISSU, SMUs, ROMMON/FPGA upgrades.
 # Variables: file_tag - tag of the uploaded .bin image
 # Manual:    Check before you continue:
-#            - free flash space is enough for the image and "install add" (see the release
-#              notes for your platform; the image size is shown in the Netpicker file uploader)
+#            - free flash space is enough for "install add" (see the release notes for your
+#              platform). The job checks the image itself fits when Netpicker gives its size.
 #            - old packages: run "install remove inactive" by hand if you need space or
 #              if other inactive packages are listed
 #            - release notes: ROMMON, license and hardware requirements
@@ -81,10 +81,17 @@ def cisco_xe_step1_precheck(device, file_tag: str):
     else:
         manual.append("Could not read stack members from 'show switch'. On a switch, check the stack by hand.")
 
-    # 5. Free flash space (reported only, the requirement depends on the platform)
-    free = re.search(r"\((\d+) bytes free\)", device.cli(f"dir {FLASH}"))
-    print(f"Free space on {FLASH} {free.group(1) if free else 'unknown'} bytes")
-    manual.append("Check the free space above is enough for the image and 'install add' on this platform.")
+    # 5. Free flash space. The image itself must fit (checked when Netpicker gives the image size);
+    #    "install add" needs more space on top, which depends on the platform
+    flash = device.cli(f"dir {FLASH}")
+    free = re.search(r"\((\d+) bytes free\)", flash)
+    size = getattr(image, "size", None)
+    on_flash = image.filename in [line.split()[-1] for line in flash.splitlines() if line.split()]
+    print(f"Image size: {size or 'unknown'} bytes, free on {FLASH} {free.group(1) if free else 'unknown'} bytes")
+
+    if not on_flash and size and free and size > int(free.group(1)):
+        problems.append("Not enough free flash space for the image.")
+    manual.append("Check the free space above is also enough for 'install add' on this platform.")
 
     # Result
     if problems:

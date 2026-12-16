@@ -47,7 +47,7 @@ def cisco_xe_step2_stage_image(device, file_tag: str):
 
     # 1. Must be in install mode: the device booted packages.conf
     if not re.search(r'System image file is "[^"]*packages\.conf"', device.cli("show version")):
-        raise RuntimeError("Device is not in install mode (system image is not packages.conf). Use the cisco_ios jobs.")
+        raise RuntimeError("Step 1: device is not in install mode (system image is not packages.conf). Use the cisco_ios jobs.")
 
     # 2. Nothing to do if the target is already added or activated
     state = install_state(device, target)
@@ -55,8 +55,27 @@ def cisco_xe_step2_stage_image(device, file_tag: str):
         print(f"[SKIP] {target} is already in 'show install summary' (state {state}). Next: cisco_xe_step3_activate.")
         return
 
-    # 3. Is the image already on flash? (exact filename match)
-    files = [line.split()[-1] for line in device.cli(f"dir {FLASH}").splitlines() if line.split()]
+    # 3. Step 1 conditions, checked again in case step 1 was skipped
+    flash = device.cli(f"dir {FLASH}")
+    files = [line.split()[-1] for line in flash.splitlines() if line.split()]
+    problems = []
+
+    summary = device.cli("show install summary")
+    if re.search(r"^\s*IMG\s+[UD]\s+", summary, flags=re.MULTILINE):
+        problems.append("Step 1: an earlier install is not committed. Run 'install commit' or 'install abort' first.")
+    if "no reload is scheduled" not in device.cli("show reload").lower():
+        problems.append("Step 1: a reload is already scheduled.")
+    free = re.search(r"\((\d+) bytes free\)", flash)
+    size = getattr(image, "size", None)  # only in newer Netpicker versions
+    if image.filename not in files and size and free and size > int(free.group(1)):
+        problems.append("Step 1: not enough free flash space for the image.")
+
+    if problems:
+        for problem in problems:
+            print(f"[FAILED] {problem}")
+        raise RuntimeError("Checks failed. Fix them, or run cisco_xe_step1_precheck. Nothing changed.")
+
+    # 4. Is the image already on flash? (exact filename match)
 
     if image.filename in files:
         actual = calculated_md5(device, path)
@@ -67,7 +86,7 @@ def cisco_xe_step2_stage_image(device, file_tag: str):
             raise RuntimeError(f"Not overwriting {path}. Delete it by hand ('delete /force {path}') and run this job again.")
         print(f"{path} is already on flash and its MD5 is correct ({actual}).")
     else:
-        # 4. Not on flash yet: copy it (write_file runs the checksum check set up in Netpicker)
+        # 5. Not on flash yet: copy it (write_file runs the checksum check set up in Netpicker)
         print(f"{path} is not on flash. Copying...")
         if not device.write_file(file_tag, image.filename, timeout=TRANSFER_TIMEOUT):
             raise RuntimeError("File transfer failed.")
@@ -78,13 +97,13 @@ def cisco_xe_step2_stage_image(device, file_tag: str):
         if actual != expected:
             raise RuntimeError(f"MD5 after transfer is {actual or 'unknown'}, expected {expected}.")
 
-    # 5. Unpack the image (takes 5-20 minutes)
+    # 6. Unpack the image (takes 5-20 minutes)
     output = device.cli.send_command(f"install add file {path}", read_timeout=INSTALL_TIMEOUT)
     print(output)
     if "SUCCESS" not in output or "FAILED" in output:
         raise RuntimeError("install add failed. See the output above.")
 
-    # 6. Check it is listed as added (Inactive)
+    # 7. Check it is listed as added (Inactive)
     if install_state(device, target) != "I":
         raise RuntimeError(f"{target} is not listed as Inactive in 'show install summary' after install add.")
 

@@ -26,6 +26,12 @@ def reload_scheduled(device):
     return "no reload is scheduled" not in device.cli("show reload").lower()
 
 
+def first_boot_image(device, command):
+    """The image of the first 'boot system' line, or None."""
+    lines = [line.split()[-1] for line in device.cli(command).splitlines() if line.strip().startswith("boot system")]
+    return lines[0] if lines else None
+
+
 # No config change here, so no backups. Step 3 already took them.
 @job(platform=['cisco_ios', 'cisco_xe'], backup_before=False, backup_after=False)
 def cisco_ios_step4_reload(device, file_tag: str, action: str = "schedule", reload_minutes: int = 30):
@@ -53,15 +59,31 @@ def cisco_ios_step4_reload(device, file_tag: str, action: str = "schedule", relo
     if reload_scheduled(device):
         raise RuntimeError("A reload is already scheduled. Cancel it first (action = cancel).")
 
-    # 4. The saved config must boot the new image first, and the image must be intact
+    # 4. Step 1, 2 and 3 conditions, checked again right before the reload
     image = device.file(file_tag)
     path = f"{FLASH}{image.filename}"
-    saved = [line.split()[-1] for line in device.cli("show startup-config | include ^boot system").splitlines()
-             if line.strip().startswith("boot system")]
-    if not saved or saved[0] != path:
-        raise RuntimeError(f"The saved config does not boot {path} first. Run cisco_ios_step3_activate first.")
+    version = device.cli("show version")
+    problems = []
+
+    if "packages.conf" in version:
+        problems.append("Step 1: device boots in install mode (packages.conf). Use the cisco_xe jobs.")
+    register = re.search(r"Configuration register is .*", version)
+    if register and any(r.lower() not in ("0x2102", "0x102") for r in re.findall(r"0x\w+", register.group(0))):
+        problems.append(f"Step 1: expected config-register 0x2102. Found: {register.group(0)}")
+    if len(re.findall(r"^\s*\*?\s*\d+\s+(Active|Master|Member|Standby)\s", device.cli("show switch"), flags=re.MULTILINE)) > 1:
+        problems.append("Step 1: device is a switch stack. Stacks are not supported.")
     if calculated_md5(device, path) != image.md5.lower():
-        raise RuntimeError(f"{path} is missing or its MD5 is wrong. Not reloading.")
+        problems.append(f"Step 2: {path} is missing or its MD5 is wrong. Run cisco_ios_step2_stage_image.")
+    # Some switches use the running config for the next boot, even unsaved: check both
+    if first_boot_image(device, "show startup-config | include ^boot system") != path:
+        problems.append(f"Step 3: the saved config does not boot {path} first. Run cisco_ios_step3_activate.")
+    if first_boot_image(device, "show running-config | include ^boot system") != path:
+        problems.append(f"Step 3: the running config does not boot {path} first. Run cisco_ios_step3_activate.")
+
+    if problems:
+        for problem in problems:
+            print(f"[FAILED] {problem}")
+        raise RuntimeError("Checks failed. Not reloading.")
 
     # 5. Schedule the reload and answer the prompts
     output = device.cli.send_command_timing(f"reload in {minutes}")

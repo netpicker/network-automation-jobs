@@ -30,8 +30,11 @@ def juniper_junos_step5_postcheck(device, file_tag: str):
 
     # 3. Add your own health checks here (interfaces, BGP neighbors, ...)
 
-    # 4. Exact version check
+    # 4. Step 3 and step 4 conditions
+    if "no shutdown/reboot scheduled" not in device.cli("show system reboot").lower():
+        raise RuntimeError("Step 4: a reboot is still scheduled. Wait for the reboot, then run this job again.")
     if not running or running.group(1) != target:
-        raise RuntimeError(f"{device.name} is not running {target}.")
+        raise RuntimeError(f"Step 3/4: {device.name} is not running {target}. Complete juniper_junos_step3_activate "
+                           f"(it must report [SUCCESS]) and the reboot (juniper_junos_step4_reload).")
 
     print(f"[SUCCESS] {device.name} is running {target}.")
