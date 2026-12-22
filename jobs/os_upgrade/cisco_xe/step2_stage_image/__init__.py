@@ -16,8 +16,9 @@ INSTALL_TIMEOUT = 60 * 60  # seconds
 
 
 def version_of(text):
-    """'cat9k_iosxe.17.09.04a.SPA.bin' or '17.9.4a.0.6' -> '17.09.04a'."""
-    match = re.search(r"(\d+)\.(\d+)\.(\d+)([a-z]?)", text)
+    """'cat9k_iosxe.17.09.04a.SPA.bin', 'isr4300-universalk9.17.09.04a.SPA.bin' or '17.9.4a.0.6' -> '17.09.04a'."""
+    # Not directly after a letter or digit: the 9 of "universalk9" is not part of the version
+    match = re.search(r"(?<![A-Za-z0-9])(\d+)\.(\d+)\.(\d+)([a-z]?)", text)
     return f"{int(match[1])}.{int(match[2]):02d}.{int(match[3]):02d}{match[4]}" if match else None
 
 
@@ -88,11 +89,17 @@ def cisco_xe_step2_stage_image(device, file_tag: str):
     else:
         # 5. Not on flash yet: copy it (write_file runs the checksum check set up in Netpicker)
         print(f"{path} is not on flash. Copying...")
-        if not device.write_file(file_tag, image.filename, timeout=TRANSFER_TIMEOUT):
+        try:
+            copied = device.write_file(file_tag, image.filename, timeout=TRANSFER_TIMEOUT)
+        except AttributeError as e:
+            # Netpicker 2.8.4 can lose the result of a finished transfer ("'NoneType' object has no
+            # attribute 'result'"). The MD5 check below then decides whether the copy is good.
+            print(f"[WARNING] Netpicker did not return the transfer result ({e}). Checking the file on the device.")
+            copied = True
+        if not copied:
             raise RuntimeError("File transfer failed.")
 
-        # Check the MD5 calculated by the device itself.
-        # You can remove this check if your Netpicker setup always verifies the checksum in write_file.
+        # Check the MD5 calculated by the device itself. Keep this: the copy above relies on it.
         actual = calculated_md5(device, path)
         if actual != expected:
             raise RuntimeError(f"MD5 after transfer is {actual or 'unknown'}, expected {expected}.")

@@ -60,6 +60,12 @@ Run the steps in order. `step1_precheck` holds the readiness checks; the later s
 | `os_upgrade/juniper_junos` | `juniper_junos` | `request system software add` in step 3, `request system reboot in N` in step 4. Standalone devices with a single Routing Engine. See [Juniper Junos scope](#juniper-junos-scope). |
 | `os_upgrade/arista_eos` | `arista_eos` | `boot system flash:<image>.swi` in step 3, `reload` with the prompts handled in step 4 (use Netpicker scheduling for timing). See [Arista EOS scope](#arista-eos-scope). |
 
+### Using the steps in a pipeline
+
+- **Run `step5_postcheck` separately.** A pipeline starts the next step as soon as the previous one has succeeded, so a postcheck in the same pipeline runs before the device has reloaded, and fails. Use one pipeline for the upgrade and run the postcheck when the devices are back.
+- **Upgrade redundant devices in separate runs.** All devices of a run reach the reload together.
+- **Try one device first.** Then upgrade the rest in small groups.
+
 ### Cisco IOS scope
 
 Supported: standalone IOS devices, and IOS-XE in bundle mode, that boot a `.bin` image from `flash:` and accept several `boot system` lines (the new image first, the old images kept as fallback).
@@ -69,6 +75,7 @@ Not supported:
 - Switch stacks. Step 1 fails on a stack. When `show switch` does not confirm a standalone device (routers, unknown output), step 1 asks for a manual check.
 - Install mode (`packages.conf`). Steps 1 and 3 stop; use the `cisco_xe` jobs.
 - Switches that keep a single `boot system` line. Step 3 detects that the new boot order did not apply and restores the old boot statements.
+- Renamed images. Keep the Cisco filename: steps 1 to 4 compare its first part (`c2960x` in `c2960x-universalk9-mz...`) with the image name in `show version`. Devices that report `LINUX_IOSD` (ISR 4000, ASR 1000, CSR1000v) cannot be compared; step 1 asks for a manual check.
 
 Manual checks before step 2 (step 1 cannot do these):
 
@@ -80,10 +87,10 @@ What each step checks:
 
 | Step | Checks | Backups |
 | --- | --- | --- |
-| `step1_precheck` | Running image against the expected filename, install mode, config-register `0x2102`, no scheduled reload, not a stack. No MD5 check. Reports "automated prechecks passed" plus the manual checks that remain. | off |
-| `step2_stage_image` | Image missing: copy with `write_file()`, then check the MD5 the device calculates. Image present with the right MD5: skip. Image present with a wrong MD5: stop; it is never deleted or overwritten. | off |
-| `step3_activate` | Rejects install mode, checks the image MD5, logs the old boot statements, verifies the full boot order in the running and the saved config, restores and verifies the old boot statements if anything did not apply. Warns when there is no fallback image. | before and after |
-| `step4_reload` | Validates `action` and `reload_minutes` (1-1440). Cancel runs first and is verified. Schedule refuses when a reload is already scheduled, checks the saved config boots the new image and its MD5, and reports that the reload is scheduled (the upgrade is not complete until step 5 passes). | off |
+| `step1_precheck` | Running image against the expected filename, file is a `.bin` image of a plausible size for this device family, install mode, config-register `0x2102`, no scheduled reload, not a stack. No MD5 check. Reports "automated prechecks passed" plus the manual checks that remain. | off |
+| `step2_stage_image` | Skips when the device already runs the image. Repeats the image check of step 1. Image missing: copy with `write_file()`, then check the MD5 the device calculates; that check also decides when Netpicker loses the transfer result. Image present with the right MD5: skip. Image present with a wrong MD5: stop; it is never deleted or overwritten. | off |
+| `step3_activate` | Skips when the device already runs the image and boots it first. Repeats the image check of step 1. Rejects install mode, checks the image MD5, logs the old boot statements, verifies the full boot order in the running and the saved config, restores and verifies the old boot statements if anything did not apply. Warns when there is no fallback image. | before and after |
+| `step4_reload` | Validates `action` and `reload_minutes` (1-1440). Cancel runs first and is verified. Schedule refuses when a reload is already scheduled, does not reload a device that already runs the image, repeats the image check of step 1, checks the saved config boots the new image and its MD5, and reports that the reload is scheduled (the upgrade is not complete until step 5 passes). | off |
 | `step5_postcheck` | Read-only. Shows the expected image, running image, uptime and saved boot statements, and compares the running image with the expected filename. | off |
 
 ### Cisco XE scope
@@ -106,9 +113,9 @@ What each step checks:
 | Step | Checks | Backups |
 | --- | --- | --- |
 | `step1_precheck` | Target version read from the filename, install mode from the booted system image, no uncommitted install, no other inactive packages, no scheduled reload, every stack member `Ready` (unreadable `show switch` output becomes a manual check). Skips only when the target is running **and** committed. Reports free space and "automated prechecks passed" plus the manual checks that remain. No MD5 check. | off |
-| `step2_stage_image` | Install mode. Image missing: copy with `write_file()`, then check the MD5 the device calculates. Image present with the right MD5: no copy. Image present with a wrong MD5: stop; it is never deleted or overwritten. Then `install add`, checking its output and that the target is listed as Inactive. | off |
+| `step2_stage_image` | Install mode. Image missing: copy with `write_file()`, then check the MD5 the device calculates; that check also decides when Netpicker loses the transfer result. Image present with the right MD5: no copy. Image present with a wrong MD5: stop; it is never deleted or overwritten. Then `install add`, checking its output and that the target is listed as Inactive. | off |
 | `step3_activate` | `auto_abort_minutes` 30-1200, install mode, the target is the only Inactive package, nothing uncommitted. Answers the `[y/n]` prompts. Reports **initiated** when the connection drops after confirming (the reload is expected but not confirmed), **unconfirmed** when no reload is seen, and fails when the connection drops before confirming or the output shows `FAILED`. | before only (the device reloads) |
-| `step5_postcheck` | Shows `show install summary` including the auto-abort timer line, checks the running version, install mode and install state, and every stack member `Ready`, also when already committed. `commit` defaults to `no`; with `commit = yes` it runs `install commit` and verifies the Committed state. Add your own health checks in the marked place. | off |
+| `step5_postcheck` | Shows `show install summary` including the auto-abort timer line, checks the running version, install mode and install state, and every stack member `Ready`, also when already committed. `commit` defaults to `no`: the job then **fails** while the upgrade is not committed, so an upgrade that is about to roll back never shows as successful. With `commit = yes` it runs `install commit` and verifies the Committed state. Add your own health checks in the marked place. | off |
 
 ### Arista EOS scope
 

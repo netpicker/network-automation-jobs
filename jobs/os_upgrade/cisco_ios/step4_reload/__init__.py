@@ -4,15 +4,46 @@ from comfy.automate import job
 
 # Job:       cisco_ios_step4_reload
 # Purpose:   Schedule ("reload in N") or cancel the reload into the new image.
+#            Does not reload a device that already runs the new image.
 #            Scheduling a reload does not finish the upgrade: run step 5 after the reload.
 # Platform:  Cisco IOS, and IOS-XE in bundle mode (.bin)
 # Variables: file_tag       - tag of the uploaded .bin image (not used by "cancel")
 #            action         - "schedule" or "cancel"
 #            reload_minutes - minutes until the reload, 1-1440, e.g. 30
 # Rollback:  Before the reload: run this job with action = "cancel".
-# Next:      cisco_ios_step5_postcheck (after the reload)
+# Next:      cisco_ios_step5_postcheck, after the reload. Not in the same pipeline: a pipeline starts
+#            the next step straight away, while the device still has to reload.
 
 FLASH = "flash:"
+MIN_IMAGE_SIZE = 3 * 1000 * 1000  # bytes. IOS images are larger; this catches test files and broken uploads
+
+
+def running_image(version):
+    """Filename of the image the device booted, or None."""
+    match = re.search(r'System image file is "([^"]+)"', version)
+    return re.split(r"[:/]", match.group(1))[-1] if match else None
+
+
+def device_family(version):
+    """Image family of the device, e.g. 'c2960x' from '(C2960X-UNIVERSALK9-M)', or None if it cannot be compared."""
+    match = re.search(r"Software \(([^)]+)\)", version)
+    family = re.sub(r"_rp$", "", match.group(1).split("-")[0].lower()) if match else None
+    # ISR 4000, ASR 1000, CSR1000v, ...: this name says nothing about the image filename
+    return None if not family or "linux_iosd" in family else family
+
+
+def image_problems(image, version):
+    """Reasons why the uploaded file cannot be an IOS image for this device. The MD5 does not show this."""
+    problems = []
+    size = getattr(image, "size", None)  # only in newer Netpicker versions
+    family = device_family(version)
+    if not image.filename.lower().endswith(".bin"):
+        problems.append(f"Step 1: {image.filename} is not a .bin image.")
+    if size and size < MIN_IMAGE_SIZE:
+        problems.append(f"Step 1: {image.filename} is only {size} bytes, too small for an IOS image.")
+    if family and re.split(r"[-.]", image.filename.lower())[0] != family:
+        problems.append(f"Step 1: {image.filename} is not an image for this device (its name must start with '{family}').")
+    return problems
 
 
 def calculated_md5(device, path):
@@ -59,11 +90,16 @@ def cisco_ios_step4_reload(device, file_tag: str, action: str = "schedule", relo
     if reload_scheduled(device):
         raise RuntimeError("A reload is already scheduled. Cancel it first (action = cancel).")
 
-    # 4. Step 1, 2 and 3 conditions, checked again right before the reload
+    # 4. Already running the new image: no reload needed
     image = device.file(file_tag)
     path = f"{FLASH}{image.filename}"
     version = device.cli("show version")
-    problems = []
+    if running_image(version) == image.filename:
+        print(f"[SKIP] Already running {image.filename}. Not reloading. Next: cisco_ios_step5_postcheck.")
+        return
+
+    # 5. Step 1, 2 and 3 conditions, checked again right before the reload
+    problems = image_problems(image, version)
 
     if "packages.conf" in version:
         problems.append("Step 1: device boots in install mode (packages.conf). Use the cisco_xe jobs.")
@@ -85,14 +121,14 @@ def cisco_ios_step4_reload(device, file_tag: str, action: str = "schedule", relo
             print(f"[FAILED] {problem}")
         raise RuntimeError("Checks failed. Not reloading.")
 
-    # 5. Schedule the reload and answer the prompts
+    # 6. Schedule the reload and answer the prompts
     output = device.cli.send_command_timing(f"reload in {minutes}")
     if "[yes/no]" in output:
         output = device.cli.send_command_timing("no")  # do not save unchecked config changes
     if "[confirm]" in output:
         device.cli.send_command_timing("")
 
-    # 6. Check it is scheduled
+    # 7. Check it is scheduled
     status = device.cli("show reload")
     print(status)
     if "reload scheduled" not in status.lower():
