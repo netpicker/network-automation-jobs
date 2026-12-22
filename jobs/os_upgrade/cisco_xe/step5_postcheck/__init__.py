@@ -5,7 +5,10 @@ from comfy.automate import job
 # Job:       cisco_xe_step5_postcheck
 # Purpose:   After the reload, check the new version runs and the stack is healthy, then
 #            optionally "install commit". Run it BEFORE the auto-abort timer expires.
-#            commit = no (default) only checks. Set commit = yes to make the upgrade permanent.
+#            commit = no (default) only checks, and FAILS while the upgrade is not committed, so an
+#            upgrade that is about to roll back never shows as successful.
+#            Set commit = yes to make the upgrade permanent.
+#            Run it in its own pipeline or job, when the devices are back.
 #            Add your own health checks (interfaces, routing, ...) in part 4 below.
 # Platform:  Cisco IOS-XE 16.x/17.x in install mode (packages.conf)
 # Variables: file_tag - tag of the uploaded .bin image
@@ -16,8 +19,9 @@ INSTALL_TIMEOUT = 60 * 60  # seconds
 
 
 def version_of(text):
-    """'cat9k_iosxe.17.09.04a.SPA.bin' or '17.9.4a.0.6' -> '17.09.04a'."""
-    match = re.search(r"(\d+)\.(\d+)\.(\d+)([a-z]?)", text)
+    """'cat9k_iosxe.17.09.04a.SPA.bin', 'isr4300-universalk9.17.09.04a.SPA.bin' or '17.9.4a.0.6' -> '17.09.04a'."""
+    # Not directly after a letter or digit: the 9 of "universalk9" is not part of the version
+    match = re.search(r"(?<![A-Za-z0-9])(\d+)\.(\d+)\.(\d+)([a-z]?)", text)
     return f"{int(match[1])}.{int(match[2]):02d}.{int(match[3]):02d}{match[4]}" if match else None
 
 
@@ -75,10 +79,11 @@ def cisco_xe_step5_postcheck(device, file_tag: str, commit: bool = False):
     if state == "C":
         print(f"[SUCCESS] {device.name} is running {target} and it is committed.")
         return
-    if str(commit).lower() not in ("true", "yes"):
-        print(f"[SUCCESS] Checks passed. {target} is running but NOT committed (commit = no).")
-        print(f"Run this job with commit = yes before the auto-abort timer expires ({timer}).")
-        return
+    if str(commit).strip().lower() not in ("true", "yes"):
+        print(f"Checks passed: {device.name} is healthy on {target}.")
+        print(f"[FAILED] The upgrade is NOT committed (commit = no). Auto-abort timer: {timer}.")
+        raise RuntimeError(f"{target} is not committed. Run this job with commit = yes before the auto-abort timer "
+                           "expires, or the device rolls back.")
 
     output = device.cli.send_command("install commit", read_timeout=INSTALL_TIMEOUT)
     print(output)

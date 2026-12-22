@@ -2,6 +2,10 @@ import re
 
 from comfy.automate import job
 
+# WARNING: compact example only. It copies the image, changes the boot order and schedules the reload in
+# one go, without most of the safety checks: no check of the image type, install mode, config-register,
+# stack or running version. For real upgrades use the step-by-step jobs in jobs/os_upgrade.
+
 
 def get_boot_statements(output):
     """Return existing 'boot system' statements in their configured order."""

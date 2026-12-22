@@ -11,12 +11,14 @@ from comfy.automate import job
 # Variables: file_tag           - tag of the uploaded .bin image
 #            auto_abort_minutes - minutes before an uncommitted upgrade rolls back, 30-1200, e.g. 120
 # Rollback:  Before commit: "install abort", or let the auto-abort timer expire.
-# Next:      cisco_xe_step5_postcheck (after the reload)
+# Next:      cisco_xe_step5_postcheck, after the reload. Not in the same pipeline: a pipeline starts
+#            the next step straight away, while the device still has to reload.
 
 
 def version_of(text):
-    """'cat9k_iosxe.17.09.04a.SPA.bin' or '17.9.4a.0.6' -> '17.09.04a'."""
-    match = re.search(r"(\d+)\.(\d+)\.(\d+)([a-z]?)", text)
+    """'cat9k_iosxe.17.09.04a.SPA.bin', 'isr4300-universalk9.17.09.04a.SPA.bin' or '17.9.4a.0.6' -> '17.09.04a'."""
+    # Not directly after a letter or digit: the 9 of "universalk9" is not part of the version
+    match = re.search(r"(?<![A-Za-z0-9])(\d+)\.(\d+)\.(\d+)([a-z]?)", text)
     return f"{int(match[1])}.{int(match[2]):02d}.{int(match[3]):02d}{match[4]}" if match else None
 
 

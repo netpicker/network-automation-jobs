@@ -5,6 +5,7 @@ from comfy.automate import job
 # Job:       cisco_ios_step5_postcheck
 # Purpose:   Read-only. After the reload, check the device runs the expected image
 #            and will boot it again at the next reload.
+#            Run it in its own pipeline or job, when the devices are back.
 # Platform:  Cisco IOS, and IOS-XE in bundle mode (.bin)
 # Variables: file_tag - tag of the uploaded .bin image
 # Rollback:  The old image is still in the boot statements: put it first, save, reload.

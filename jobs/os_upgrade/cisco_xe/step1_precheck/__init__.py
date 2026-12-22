@@ -22,8 +22,9 @@ FLASH = "flash:"  # use "bootflash:" if flash: does not exist on your platform
 
 
 def version_of(text):
-    """'cat9k_iosxe.17.09.04a.SPA.bin' or '17.9.4a.0.6' -> '17.09.04a'."""
-    match = re.search(r"(\d+)\.(\d+)\.(\d+)([a-z]?)", text)
+    """'cat9k_iosxe.17.09.04a.SPA.bin', 'isr4300-universalk9.17.09.04a.SPA.bin' or '17.9.4a.0.6' -> '17.09.04a'."""
+    # Not directly after a letter or digit: the 9 of "universalk9" is not part of the version
+    match = re.search(r"(?<![A-Za-z0-9])(\d+)\.(\d+)\.(\d+)([a-z]?)", text)
     return f"{int(match[1])}.{int(match[2]):02d}.{int(match[3]):02d}{match[4]}" if match else None
 
 
